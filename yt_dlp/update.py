@@ -38,8 +38,6 @@ from .version import (
 
 UPDATE_SOURCES = {
     'stable': 'jbruchon/yt-dlp-enhanced',
-    # 'nightly': 'yt-dlp/yt-dlp-nightly-builds',
-    # 'master': 'yt-dlp/yt-dlp-master-builds',
 }
 REPOSITORY = UPDATE_SOURCES['stable']
 _INVERSE_UPDATE_SOURCES = {value: key for key, value in UPDATE_SOURCES.items()}
@@ -60,16 +58,6 @@ def _get_variant_and_executable_path():
     if getattr(sys, 'frozen', False):
         path = sys.executable
 
-        # py2exe: No longer officially supported, but still identify it to block updates
-        if not hasattr(sys, '_MEIPASS'):
-            return 'py2exe', path
-
-        # staticx builds: sys.executable returns a /tmp/ path
-        # No longer officially supported, but still identify them to block updates
-        # Ref: https://staticx.readthedocs.io/en/latest/usage.html#run-time-information
-        if static_exe_path := os.getenv('STATICX_PROG_PATH'):
-            return 'linux_static_exe', static_exe_path
-
         # We know it's a PyInstaller bundle, but is it "onedir" or "onefile"?
         if (
             # PyInstaller >= 6.0.0 sets sys._MEIPASS for onedir to its `_internal` subdirectory
@@ -85,9 +73,7 @@ def _get_variant_and_executable_path():
         system_platform = remove_end(sys.platform, '32')
 
         if system_platform == 'darwin':
-            # darwin_legacy_exe is no longer supported, but still identify it to block updates
-            machine = '_legacy' if version_tuple(platform.mac_ver()[0]) < (10, 15) else ''
-            return f'darwin{machine}_{suffix}', path
+            return f'darwin_{suffix}', path
 
         if system_platform == 'linux' and platform.libc_ver()[0] != 'glibc':
             system_platform = 'musllinux'
@@ -97,10 +83,6 @@ def _get_variant_and_executable_path():
         # Ref: https://en.wikipedia.org/wiki/Uname#Examples
         if machine[1:] in ('x86', 'x86_64', 'amd64', 'i386', 'i686'):
             machine = '_x86' if not is_64bits else ''
-        # platform.machine() on 32-bit raspbian OS may return 'aarch64', so check "64-bitness"
-        # See: https://github.com/yt-dlp/yt-dlp/issues/11813
-        elif machine[1:] == 'aarch64' and not is_64bits:
-            machine = '_armv7l'
 
         return f'{system_platform}{machine}_{suffix}', path
 
@@ -145,12 +127,11 @@ _FILE_SUFFIXES = {
 _NON_UPDATEABLE_REASONS = {
     **dict.fromkeys(_FILE_SUFFIXES),  # Updatable
     **dict.fromkeys(
-        ['linux_armv7l_dir', *(f'{variant[:-4]}_dir' for variant in _FILE_SUFFIXES if variant.endswith('_exe'))],
+        [f'{variant[:-4]}_dir' for variant in _FILE_SUFFIXES if variant.endswith('_exe')],
         'Auto-update is not supported for unpackaged executables; Re-download the latest release'),
-    'py2exe': 'py2exe is no longer supported by yt-dlp; This executable cannot be updated',
     'source': 'You cannot update when running from source code; Use git to pull the latest changes',
-    'unknown': 'You installed yt-dlp from a manual build or with a package manager; Use that to update',
-    'other': 'You are using an unofficial build of yt-dlp; Build the executable again',
+    'unknown': 'You installed yt-dlp-enhanced from a manual build or with a package manager; Use that to update',
+    'other': 'You are using an unofficial build of yt-dlp-enhanced; Build the executable again',
 }
 
 
@@ -204,14 +185,14 @@ def _get_system_deprecation():
 
 def _get_outdated_warning():
     # Only yt-dlp guarantees a stable release at least every 90 days
-    if not ORIGIN.startswith('yt-dlp/'):
+    if not ORIGIN.startswith('jbruchon/'):
         return None
 
     with contextlib.suppress(Exception):
         last_updated = dt.date(*version_tuple(__version__)[:3])
         if last_updated < dt.datetime.now(dt.UTC).date() - dt.timedelta(days=90):
             return ('\n         '.join((
-                f'Your yt-dlp version ({__version__}) is older than 90 days!',
+                f'Your yt-dlp-enhanced version ({__version__}) is older than 90 days!',
                 'It is strongly recommended to always use the latest version.',
                 f'{is_non_updateable() or """Run "yt-dlp --update" or "yt-dlp -U" to update"""}.',
                 'To suppress this warning, add --no-update to your command/config.')))
@@ -265,8 +246,12 @@ class UpdateInfo:
     requested_version: str | None = None
     commit: str | None = None
 
-    binary_name: str | None = _get_binary_name()  # noqa: RUF009 # Always returns the same value
+    binary_name: str | None = None
     checksum: str | None = None
+
+    def __post_init__(self):
+        if self.binary_name is None:
+            self.binary_name = _get_binary_name()
 
 
 class Updater:
@@ -297,7 +282,7 @@ class Updater:
         if '/' in self.requested_channel:
             # requested_channel is actually a repository
             self.requested_repo = self.requested_channel
-            if not self.requested_repo.startswith('yt-dlp/') and self.requested_repo != self._origin:
+            if not self.requested_repo.startswith('jbruchon/') and self.requested_repo != self._origin:
                 self.ydl.report_warning(
                     f'You are switching to an {self.ydl._format_err("unofficial", "red")} executable '
                     f'from {self.ydl._format_err(self.requested_repo, self.ydl.Styles.EMPHASIS)}. '
@@ -345,7 +330,7 @@ class Updater:
         self.ydl.write_debug(f'Fetching release info: {url}')
         headers = {
             'Accept': 'application/vnd.github+json',
-            'User-Agent': 'yt-dlp',
+            'User-Agent': 'yt-dlp-enhanced',
             'X-GitHub-Api-Version': '2026-03-10',
         }
         if github_token := os.getenv('YTDLP_UPDATER_TOKEN'):
@@ -413,7 +398,7 @@ class Updater:
                     continue
 
                 self._report_error(
-                    f'yt-dlp cannot be updated to {resolved_tag} since you are on an older Python version '
+                    f'yt-dlp-enhanced can\'t update to {resolved_tag}; you\'re on an older Python version '
                     'or your operating system is not compatible with the requested build', True)
                 return None
 
@@ -461,7 +446,7 @@ class Updater:
         latest_or_requested = f'{"Latest" if self.requested_tag == "latest" else "Requested"} version: {requested_label}'
         if not has_update:
             if _output:
-                self.ydl.to_screen(f'{latest_or_requested}\nyt-dlp is up to date ({current_label})')
+                self.ydl.to_screen(f'{latest_or_requested}\nyt-dlp-enhanced is up to date ({current_label})')
             return None
 
         update_spec = self._download_update_spec(('latest', None) if requested_version else (None,))
@@ -510,7 +495,7 @@ class Updater:
             checksum=checksum)
 
     def update(self, update_info=NO_DEFAULT):
-        """Update yt-dlp executable to the latest version
+        """Update yt-dlp-enhanced executable to the latest version
         @param update_info  `UpdateInfo | None` as returned by query_update()
         """
         if update_info is NO_DEFAULT:
@@ -590,7 +575,7 @@ class Updater:
             atexit.register(Popen, f'ping 127.0.0.1 -n 5 -w 1000 & del /F "{old_filename}"',
                             shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        self.ydl.to_screen(f'Updated yt-dlp to {update_label}')
+        self.ydl.to_screen(f'Updated yt-dlp-enhanced to {update_label}')
         return True
 
     @functools.cached_property
@@ -605,9 +590,6 @@ class Updater:
         # sys.orig_argv can be [] when frozen
         if not argv and getattr(sys, 'frozen', False):
             argv = sys.argv
-        # linux_static exe's argv[0] will be /tmp/staticx-NNNN/yt-dlp_linux if we don't fixup here
-        if argv and os.getenv('STATICX_PROG_PATH'):
-            argv = [self.filename, *argv[1:]]
         return argv
 
     def restart(self):
@@ -619,7 +601,7 @@ class Updater:
 
     def _block_restart(self, msg):
         def wrapper():
-            self._report_error(f'{msg}. Restart yt-dlp to use the updated version', expected=True)
+            self._report_error(f'{msg}. Restart yt-dlp-enhanced to use the updated version', expected=True)
             return self.ydl._download_retcode
         self.restart = wrapper
 
